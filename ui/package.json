@@ -1,7 +1,8 @@
 {
   "name": "sdlc-ui-app",
   "private": true,
-  "version": "1.0.0",
+  "license": "MIT",
+  "version": "1.1.0",
   "description": "A2UI renderer bundled as one MCP App HTML file for the SDLC AI Toolkit (scripts/sdlc_ui_mcp.py serves it).",
   "type": "module",
   "scripts": {

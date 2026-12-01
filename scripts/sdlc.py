@@ -26,6 +26,7 @@ Standard library only. Python 3.8+. Works on Windows, macOS and Linux.
     python sdlc.py report --period week|month|year         work report from the journal
     python sdlc.py preflight [--folder F]      gate for ticket work: Orbit installed + folder indexed (exit 3 = stop)
     python sdlc.py checklist [--offline]       post-install checklist: Orbit index, git auth, Jira auth
+    python sdlc.py auth [--folder F] [--yes]   guided git sign-in (SSH key or HTTPS credential helper) + editor sign-in steps
     python sdlc.py doctor                      check the installation
 """
 from __future__ import annotations
@@ -1206,7 +1207,7 @@ def git_auth_state(cp, folder: Path, offline: bool = False, timeout: int = 15) -
                 pass
         return dict(st, state="pending", ok=False,
                     summary=f"No repo remotes to test under {folder}, and SSH to {gl_host} was not accepted.",
-                    steps=steps_ssh + steps_https)
+                    steps=[f"Guided fix (terminal): {self_command()} auth"] + steps_ssh + steps_https)
     bad = []
     for repo, name, url, (scheme, host) in todo:
         label = f"{host or 'local'} ({scheme})"
@@ -1220,7 +1221,8 @@ def git_auth_state(cp, folder: Path, offline: bool = False, timeout: int = 15) -
             good, why = False, f"timed out after {timeout}s"
         except OSError as exc:
             good, why = False, str(exc)
-        st["checked"].append({"remote": label, "repo": repo.name, "ok": good, **({} if good else {"error": why})})
+        st["checked"].append({"remote": label, "repo": repo.name, "ok": good, "scheme": scheme, "host": host,
+                              "path": str(repo), "remote_name": name, **({} if good else {"error": why})})
         if not good:
             bad.append((label, scheme, why))
     if not bad:
@@ -1248,9 +1250,9 @@ def jira_auth_state(cp, offline: bool = False, timeout: int = 8, opener=None) ->
     import urllib.request
     st = {"name": "jira"}
     site = cfg(cp, "jira", "site", "").rstrip("/")
-    sign_in = ["Sign in once: VS Code > Command Palette > `MCP: List Servers` > `atlassian` > Start Server > approve "
-               "in the browser (other editors: start the `atlassian` MCP server, e.g. `/mcp` in Claude Code / Gemini CLI)",
-               "Confirm: ask the agent to call the Atlassian tool `atlassianUserInfo` (it shows your Jira user)"]
+    sign_in = ["Sign in once: in VS Code Copilot Chat type `/sdlc-connect` and click Allow / sign in when VS Code asks "
+               "(other editors: `/mcp` > `atlassian` > Authenticate in Claude Code / Gemini CLI)",
+               "It confirms with the Atlassian tool `atlassianUserInfo` (shows your Jira user)"]
     if not site or "your-company" in site:
         return dict(st, state="pending", ok=False, summary="Jira site is not configured yet.",
                     steps=["python install.py --set jira.site=https://<your-site>.atlassian.net --set jira.project_keys=<KEY>"]
@@ -1347,6 +1349,143 @@ def cmd_checklist(cp, args) -> int:
         print(render_checklist(items))
         print("\n[x] done  [ ] to do  [~] in progress  [?] could not be verified automatically")
     return 0 if all(i["ok"] for i in items) else 1
+
+
+# --------------------------------------------------------------------------
+# Guided sign-in: git (terminal) + Jira/GitLab MCP (editor)
+# --------------------------------------------------------------------------
+
+def _ask(question: str, assume_yes: bool) -> bool:
+    if assume_yes:
+        print(f"{question} [Y/n] y")
+        return True
+    try:
+        return input(f"{question} [Y/n] ").strip().lower() in ("", "y", "yes")
+    except EOFError:
+        return False
+
+
+def _open_url(url: str):
+    import webbrowser
+    print(f"    {url}")
+    try:
+        webbrowser.open(url, new=2)
+    except Exception:
+        pass
+
+
+def _credential_helper() -> str:
+    p = subprocess.run(["git", "config", "--global", "--get-all", "credential.helper"], stdout=subprocess.PIPE,
+                       stderr=subprocess.DEVNULL, text=True)
+    return p.stdout.strip()
+
+
+def _secure_helper() -> str:
+    """The OS keychain-backed git credential helper available here ('' if none)."""
+    if shutil.which("git-credential-manager") or shutil.which("git-credential-manager-core"):
+        return "manager"
+    if sys.platform == "darwin":
+        return "osxkeychain"
+    if os.name == "nt":
+        return "manager"
+    for d in ("/usr/lib/git-core", "/usr/libexec/git-core", "/usr/share/doc/git/contrib/credential/libsecret"):
+        if Path(d, "git-credential-libsecret").exists():
+            return str(Path(d, "git-credential-libsecret"))
+    return ""
+
+
+def _auth_ssh(host: str, assume_yes: bool) -> None:
+    key = Path.home() / ".ssh" / "id_ed25519"
+    if not key.exists() and not any((Path.home() / ".ssh" / k).exists() for k in ("id_rsa", "id_ecdsa")):
+        if not shutil.which("ssh-keygen"):
+            print("    ssh-keygen not found - install OpenSSH, then re-run this command.")
+            return
+        if not _ask(f"  No SSH key yet. Create one now ({key})?", assume_yes):
+            return
+        subprocess.run(["ssh-keygen", "-t", "ed25519", "-f", str(key), "-C", f"sdlc-toolkit {_dt.date.today()}"])
+    pub = next((p for p in (key.with_suffix(".pub"), Path.home() / ".ssh" / "id_rsa.pub",
+                            Path.home() / ".ssh" / "id_ecdsa.pub") if p.exists()), None)
+    if pub:
+        print(f"\n  Add this public key to {host} (Preferences > SSH Keys):\n")
+        print("    " + pub.read_text(encoding="utf-8").strip() + "\n")
+    _open_url(f"https://{host}/-/user_settings/ssh_keys")
+    if not assume_yes:
+        try:
+            input("  Press Enter once the key is added... ")
+        except EOFError:
+            pass
+    # record the host key once (accept-new never overwrites a changed key)
+    subprocess.run(["ssh", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=10", "-T", f"git@{host}"],
+                   stdin=subprocess.DEVNULL)
+
+
+def _auth_https(host: str, repo: Path, remote: str, assume_yes: bool) -> None:
+    glab = shutil.which("glab")
+    if glab and "gitlab" in host and _ask(f"  Sign in to {host} with the GitLab CLI (browser, also sets up git)?", assume_yes):
+        subprocess.run([glab, "auth", "login", "--hostname", host])
+        return
+    helper = _credential_helper()
+    if not helper:
+        secure = _secure_helper()
+        if secure and _ask(f"  Store git credentials in your OS keychain (git config --global credential.helper {secure})?",
+                           assume_yes):
+            subprocess.run(["git", "config", "--global", "credential.helper", secure])
+            helper = secure
+        elif not secure:
+            print("    No keychain credential helper found. Install Git Credential Manager "
+                  "(https://github.com/git-ecosystem/git-credential-manager) and re-run, or switch the remote to SSH.")
+            return
+    if "manager" not in helper:
+        print(f"\n  Create a personal access token on {host} (scopes read_repository, write_repository):")
+        _open_url(f"https://{host}/-/user_settings/personal_access_tokens?name=sdlc-toolkit"
+                  "&scopes=read_repository,write_repository")
+        print("  Then git asks once for your user name and the token (paste the token as the password).")
+    print(f"  Running: git ls-remote {remote}  in {repo.name}")
+    subprocess.run(["git", "-C", str(repo), "ls-remote", "--heads", remote], stdout=subprocess.DEVNULL,
+                   env=dict(os.environ, GIT_TERMINAL_PROMPT="1"))
+
+
+def editor_signin_steps() -> list[str]:
+    return ["Jira + GitLab tools (MCP, OAuth kept by the editor): reload VS Code, open Copilot Chat and type "
+            "`/sdlc-connect`. Click **Allow** / sign in when VS Code asks for `atlassian` and `gitlab`.",
+            "Claude Code / Gemini CLI: run `/mcp`, pick `atlassian` then `gitlab`, Authenticate."]
+
+
+def cmd_auth(cp, args) -> int:
+    """Interactive: fix git authentication for the workspace remotes, then show the editor sign-in step."""
+    folder = _checks_folder(cp, args)
+    interactive = sys.stdin.isatty() if hasattr(sys.stdin, "isatty") else False
+    if not interactive and not args.yes:
+        print("sdlc auth is interactive - run it in a terminal:\n  " + self_command() + " auth")
+        return 2
+    print(f"[sdlc] Git sign-in for repos under {folder}\n")
+    st = git_auth_state(cp, folder)
+    if st["ok"]:
+        print(f"  [x] {st['summary']}")
+    else:
+        failing = [c for c in st.get("checked", []) if not c.get("ok")]
+        if not failing:  # no repos to test: set up SSH to the configured GitLab host
+            host = _remote_host(cfg(cp, "gitlab", "url", "https://gitlab.com"))[1] or "gitlab.com"
+            failing = [{"scheme": "ssh", "host": host, "remote": host}]
+        done = set()
+        for c in failing:
+            key = (c["scheme"], c["host"])
+            if key in done:
+                continue
+            done.add(key)
+            print(f"  [ ] {c['remote']}: {c.get('error') or 'not signed in'}")
+            if c["scheme"] == "ssh":
+                _auth_ssh(c["host"], args.yes)
+            elif c["scheme"] in ("https", "http"):
+                _auth_https(c["host"], Path(c["path"]), c.get("remote_name", "origin"), args.yes)
+        st = git_auth_state(cp, folder)
+        print(("\n  [x] " if st["ok"] else "\n  [ ] ") + st["summary"])
+        for s in ([] if st["ok"] else st.get("steps", [])):
+            print(f"      - {s}")
+    print("\n[sdlc] Editor sign-in (cannot be done from a terminal - the editor stores these tokens):")
+    for s in editor_signin_steps():
+        print(f"  - {s}")
+    return 0 if st["ok"] else 1
 
 
 # --------------------------------------------------------------------------
@@ -1617,6 +1756,8 @@ def main(argv=None) -> int:
         else:
             p.add_argument("--by", choices=["day", "ticket"], default="day"); p.add_argument("--out")
     sub.add_parser("doctor")
+    p = sub.add_parser("auth"); p.add_argument("--folder")
+    p.add_argument("--yes", action="store_true", help="accept every suggested step (still opens the browser)")
     for name in ("preflight", "checklist"):
         p = sub.add_parser(name); p.add_argument("--folder"); p.add_argument("--json", action="store_true")
         if name == "checklist":

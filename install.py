@@ -9,6 +9,8 @@
     python install.py --target all    also install into Claude Code, Cursor, Antigravity, Gemini CLI, Codex
     python install.py --uninstall     remove everything this installer added
     python install.py --no-auth-checks   skip the network checks of the post-install checklist
+    python install.py --no-auth-setup    don't offer the guided git sign-in (`sdlc auth`) after installing
+    python install.py --retire-vscode-mcp   VS Code 1.142+: drop old same-named servers from the profile mcp.json
 Or one line: curl -fsSL https://raw.githubusercontent.com/sarivoli/sdlc-ai-toolkit/main/install.sh | bash
 
 What it does for GitHub Copilot (user level, so it works in every workspace); other
@@ -17,7 +19,9 @@ editors get the same skills/agents/MCP servers in their own folders (see install
   ~/.copilot/skills/          agent skills   (toolkit skills + reused awesome-copilot skills)
   ~/.copilot/sdlc-toolkit/    config, templates, helper CLI, MANUAL_STEPS.md
   ~/.copilot/sdlc-journal/    personal work journal (kept on upgrade and uninstall)
-  ~/.copilot/mcp-config.json  'atlassian' and 'gitlab' MCP servers (merged, backup kept)
+  ~/.copilot/mcp-config.json  'atlassian', 'gitlab', 'gitlab-orbit', 'sdlc-ui' MCP servers (merged, backup kept).
+                              VS Code < 1.142 also gets them in its profile mcp.json; 1.142+ (Copilot harness)
+                              reads this file, so the installer keeps them out of mcp.json (no migration conflict).
   <workspace repos>/.git/hooks commit-msg + pre-push hooks (existing hooks are never overwritten)
 
 Standard library only; Python 3.8+; Windows, macOS, Linux.
@@ -46,6 +50,10 @@ PLACEHOLDERS = {
 }
 
 OK, WARN, INFO = "✅", "⚠️ ", "  ·"
+# VS Code release that runs Copilot chat on the Copilot harness: it reads MCP servers from
+# ~/.copilot/mcp-config.json and offers to *migrate* the profile mcp.json into it. Writing the
+# same server names to both files makes that migration stop with a name conflict.
+COPILOT_HARNESS_VSCODE = (1, 142)
 
 
 class Installer:
@@ -66,6 +74,7 @@ class Installer:
         self.checks: list[dict] = []
         self.hook_actions: dict[str, str] = {}
         self.hooks: list[dict] | None = None
+        self._vscode_version: tuple | None | bool = False  # False = not looked up yet
 
     @staticmethod
     def _resolve_targets(spec: str) -> list:
@@ -109,15 +118,12 @@ class Installer:
         self.done.append(f"Python {sys.version.split()[0]}")
         if not shutil.which("git"):
             self.manual.append("Install Git and make sure `git` is on PATH, then re-run the installer.")
-        code = shutil.which("code") or shutil.which("code-insiders")
-        if code:
-            try:
-                ver = subprocess.run([code, "--version"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                     text=True, timeout=20).stdout.split()[0]
-                self.done.append(f"VS Code {ver} found")
-            except Exception:
-                pass
-        else:
+        ver = self.vscode_version()
+        if ver:
+            self.done.append(f"VS Code {'.'.join(map(str, ver))} found"
+                             + (" (Copilot harness: MCP servers live in ~/.copilot/mcp-config.json)"
+                                if ver >= COPILOT_HARNESS_VSCODE else ""))
+        elif not (shutil.which("code") or shutil.which("code-insiders")):
             self.notes.append("VS Code CLI (`code`) not on PATH - fine, but make sure VS Code is up to date "
                               "(custom agents + agent skills need a recent version with GitHub Copilot Chat).")
 
@@ -349,25 +355,102 @@ class Installer:
                 return d
         return None
 
+    def vscode_version(self) -> tuple | None:
+        """Installed VS Code version as a tuple, or None. SDLC_VSCODE_VERSION overrides (tests, odd setups)."""
+        if self._vscode_version is not False:
+            return self._vscode_version
+        found = []
+        forced = os.environ.get("SDLC_VSCODE_VERSION", "").strip()
+        if forced:
+            found.append(forced)
+        else:
+            for exe in ("code", "code-insiders"):
+                path = shutil.which(exe)
+                if not path:
+                    continue
+                try:
+                    out = subprocess.run([path, "--version"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                         stderr=subprocess.DEVNULL, text=True, timeout=20).stdout.split()
+                    if out:
+                        found.append(out[0])
+                except Exception:
+                    pass
+            if not found:
+                for pkg in T.vscode_package_json_paths():
+                    try:
+                        found.append(json.loads(pkg.read_text(encoding="utf-8"))["version"])
+                    except Exception:
+                        continue
+        versions = [v for v in (T.parse_version(f) for f in found) if v]
+        self._vscode_version = max(versions) if versions else None
+        return self._vscode_version
+
+    def profile_mcp_mode(self, cp) -> str:
+        """write | skip. auto (default): write the VS Code profile mcp.json only for VS Code older than the
+        Copilot harness; newer VS Code reads ~/.copilot/mcp-config.json and would flag duplicates for migration."""
+        val = cp.get("mcp", "write_vscode_profile_mcp", fallback="auto").strip().lower()
+        if val in ("yes", "true", "1"):
+            return "write"
+        if val in ("no", "false", "0"):
+            return "skip"
+        ver = self.vscode_version()
+        return "write" if ver and ver < COPILOT_HARNESS_VSCODE else "skip"
+
+    def retire_profile_mcp(self, d: Path, servers: dict):
+        """Take the toolkit's servers out of the VS Code profile mcp.json so the Copilot harness has nothing
+        to migrate (it already reads them from ~/.copilot/mcp-config.json). Servers the user added by hand under
+        the same name are left alone unless --retire-vscode-mcp is given."""
+        path = d / "mcp.json"
+        data = self._read_json(path)
+        block = data.get("servers") if isinstance(data.get("servers"), dict) else {}
+        ours_before = set(self.old_manifest.get("vscode_mcp_servers", []))
+        removed, conflicts = [], []
+        for name, conf in servers.items():
+            if name not in block:
+                continue
+            typed = T.shape_server(conf, "typed")
+            if name in ours_before or T.same_server(block[name], typed) or T.is_toolkit_local(block[name]) \
+                    or T.is_orbit_legacy(name, block[name], conf) or getattr(self.args, "retire_vscode_mcp", False):
+                removed.append(name)
+            else:
+                conflicts.append(name)
+        for name in conflicts:
+            secret = T.has_literal_secret(block[name])
+            self.notes.append(
+                f"VS Code Customizations > Migrations lists `{name}` from {path}: that entry is yours and differs from the "
+                f"toolkit's `{name}` in {(self.copilot_home / 'mcp-config.json').as_posix()}, so VS Code cannot migrate it. "
+                "Copilot already uses the toolkit's entry - click **Ignore** on that group, or re-run the installer with "
+                "`--retire-vscode-mcp` to remove the old entry (a backup is kept)."
+                + (" It holds a token in plain text: revoke that token after removing it." if secret else ""))
+        if removed:
+            for name in removed:
+                block.pop(name, None)
+            self._backup(path)
+            self._write(path, json.dumps(data, indent=2) + "\n")
+            self.done.append(f"Removed {', '.join(removed)} from {path} - VS Code reads them from "
+                             f"{(self.copilot_home / 'mcp-config.json').as_posix()} now (nothing left to migrate)")
+        self.manifest["vscode_mcp_servers"] = []
+
     def install_mcp(self, cp):
         servers = self.mcp_servers(cp)
         self.merge_mcp(self.copilot_home / "mcp-config.json", "mcpServers",
                        {n: T.shape_server(c, "copilot-cli") for n, c in servers.items()}, "mcp_servers")
-        if cp.get("mcp", "write_vscode_profile_mcp", fallback="no").lower() in ("yes", "true", "1"):
-            d = self.vscode_user_dir()
+        d = self.vscode_user_dir()
+        if self.profile_mcp_mode(cp) == "write":
             if d:
                 self.merge_mcp(d / "mcp.json", "servers",
                                {n: T.shape_server(c, "typed") for n, c in servers.items()},
                                "vscode_mcp_servers")
             else:
                 self.notes.append("VS Code user folder not found; skipped profile mcp.json.")
+        elif d and (d / "mcp.json").exists():
+            self.retire_profile_mcp(d, servers)
         self.manual.append(
-            "Sign in to Jira and GitLab once (OAuth in your browser):\n"
-            "      VS Code > Command Palette > `MCP: List Servers` > `atlassian` > Start Server > approve in browser.\n"
-            "      Repeat for `gitlab`. Trust the servers if VS Code asks. (`gitlab-orbit` and `sdlc-ui` are local and need no sign-in.)\n"
-            "      If they don't appear: run `MCP: Open User Configuration` and add under \"servers\":\n"
-            + "\n".join("      " + ln for ln in json.dumps(
-                {n: T.shape_server(c, "typed") for n, c in servers.items()}, indent=2).splitlines()))
+            "Sign in to Jira and GitLab once (OAuth in your browser): reload VS Code, open Copilot Chat and type "
+            "`/sdlc-connect`. It calls one harmless tool on `atlassian` and on `gitlab`; VS Code then asks you to "
+            "**Allow** / sign in for each - approve in the browser. (`gitlab-orbit` and `sdlc-ui` are local and need "
+            "no sign-in.) Git itself (clone/fetch/push) is a separate sign-in: run "
+            f"`{self.sdlc_command()} auth` in a terminal if the checklist below shows it open.")
 
     # ------------------------------------------------------------ other editors
     def _is_ours(self, dst: Path, owned: list) -> bool:
@@ -488,8 +571,8 @@ class Installer:
             self.manual.append(
                 "GitLab Orbit runs locally (no GitLab sign-in needed for it): the `gitlab-orbit` MCP server is "
                 f"`{self.home.as_posix()}/scripts/orbit_mcp.py`, which serves the code graph of the folder your editor has open "
-                "(stored in <folder>/.sdlc/orbit) and starts indexing it the first time. To check: VS Code > Command Palette > "
-                "`MCP: List Servers` > `gitlab-orbit` > Start Server, then ask Copilot to call `orbit_status`. "
+                "(stored in <folder>/.sdlc/orbit) and starts indexing it the first time. To check: `/sdlc-connect` in Copilot "
+                "Chat, or ask Copilot to call `orbit_status`. "
                 f"To index another folder by hand run there: `{self.sdlc_command()} orbit index`.")
         elif mode == "remote":
             self.manual.append(
@@ -559,6 +642,30 @@ class Installer:
                             "steps": [f"Run: {self.sdlc_command()} checklist"]}
                            for n, t in (("orbit", "Orbit code index (MANDATORY - required to save tokens)"),
                                         ("git", "Git authentication"), ("jira", "Jira authentication"))]
+
+    def offer_auth_setup(self, root: Path) -> bool:
+        """When run in a terminal and git cannot reach the workspace remotes, offer the guided sign-in
+        (`sdlc auth`) right away instead of leaving it as a manual step. Returns True if it ran."""
+        git_item = next((c for c in self.checks if c.get("name") == "git"), None)
+        if self.dry or getattr(self.args, "no_auth_checks", False) or getattr(self.args, "no_auth_setup", False) \
+                or not git_item or git_item.get("ok") or git_item.get("state") == "unverified":
+            return False
+        try:
+            interactive = sys.stdin.isatty() and sys.stdout.isatty()
+        except (AttributeError, ValueError):
+            interactive = False
+        if not interactive:
+            return False
+        print(f"\n  Git cannot reach your repos without a password yet: {git_item.get('summary', '')}")
+        try:
+            answer = input("  Set up git sign-in now (guided, opens your browser)? [Y/n] ").strip().lower()
+        except EOFError:
+            return False
+        if answer not in ("", "y", "yes"):
+            return False
+        env = dict(os.environ, SDLC_TOOLKIT_HOME=str(self.home), SDLC_WORKSPACE_ROOT=str(root))
+        subprocess.run([sys.executable, str(self.home / "scripts" / "sdlc.py"), "auth", "--folder", str(root)], env=env)
+        return True
 
     def hooks_report(self, root: Path):
         """Every hook the toolkit installs or that affects it, with this run's status."""
@@ -688,6 +795,8 @@ class Installer:
         self.install_hooks(root)
         self.optional_tools()
         self.post_install_checklist(root)
+        if self.offer_auth_setup(root):
+            self.post_install_checklist(root)
         self.hooks_report(root)
         self.finish()
 
@@ -754,6 +863,11 @@ def main():
     ap.add_argument("--no-hooks", action="store_true")
     ap.add_argument("--no-auth-checks", action="store_true",
                     help="post-install checklist: skip the network checks (git remotes, Jira API)")
+    ap.add_argument("--no-auth-setup", action="store_true",
+                    help="don't offer the guided git sign-in after installing (it is only offered in a terminal)")
+    ap.add_argument("--retire-vscode-mcp", action="store_true",
+                    help="VS Code 1.142+: also remove your own same-named atlassian/gitlab/... entries from the VS Code "
+                         "profile mcp.json (backup kept) so Customizations > Migrations has nothing left to flag")
     ap.add_argument("--target", default="auto", metavar="EDITORS",
                     help="editors to install into: auto (default: Copilot + every editor found), all, or a comma list of "
                          + ", ".join(T.ALL))

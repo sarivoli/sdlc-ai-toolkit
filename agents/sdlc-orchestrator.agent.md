@@ -41,6 +41,9 @@ at the human checkpoints. Load the `sdlc-conventions` skill first.
    without Orbit - only on their explicit words; see `sdlc-conventions`).
    Start every subagent prompt with `Orbit preflight: passed` or
    `Orbit preflight: skipped by developer`.
+   If the `atlassian/*` or `gitlab/*` tools are missing or answer
+   "unauthorized", follow the `sdlc-connect` skill (it triggers the sign-in
+   prompts) before going on.
 1. **Resume check.** Run `@@SDLC@@ workdir <KEY>` and list the files there
    (with panels: `sdlc_ui_ticket` shows the stages done and the next one).
    Skip stages whose output already exists (tell the developer you are

@@ -9,6 +9,7 @@ config format. Paths come from each editor's own documentation.
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -152,11 +153,73 @@ def shape_server(conf: dict, shape: str) -> dict:
             return {"command": conf["command"], "args": args}
         return {"command": conf["command"], "args": args}
     url = conf.get("url")
-    if shape in ("typed", "copilot-cli"):
+    if shape == "copilot-cli":  # Copilot CLI / Copilot harness format: every entry lists its tools
+        return {"type": "http", "url": url, "tools": ["*"]}
+    if shape == "typed":
         return {"type": "http", "url": url}
     if shape in ("url", "serverUrl", "httpUrl"):
         return {shape: url}
     return conf
+
+
+def _norm_server(conf) -> dict:
+    """An MCP entry reduced to what identifies the server (type spelling and `tools` ignored)."""
+    if not isinstance(conf, dict):
+        return {}
+    if "command" in conf:
+        return {"command": conf.get("command"), "args": list(conf.get("args", []) or []),
+                "env": conf.get("env") or {}}
+    return {"url": server_url(conf).rstrip("/"), "headers": conf.get("headers") or {}}
+
+
+def same_server(a, b) -> bool:
+    """True when two entries (any editor format) start the same server."""
+    return bool(_norm_server(a)) and _norm_server(a) == _norm_server(b)
+
+
+def is_toolkit_local(conf) -> bool:
+    """A local server entry the toolkit wrote (from any install location)."""
+    return isinstance(conf, dict) and any(str(a).replace("\\", "/").endswith(("sdlc-toolkit/scripts/orbit_mcp.py",
+                                                                              "sdlc-toolkit/scripts/sdlc_ui_mcp.py"))
+                                          for a in conf.get("args", []) or [])
+
+
+_SECRET_HINT = re.compile(r"^(glpat-|gldt-|ghp_|github_pat_|ATATT|xox[bp]-)|token|secret|password", re.I)
+
+
+def has_literal_secret(conf) -> bool:
+    """True when an entry carries a credential written out in plain text (env or headers)."""
+    if not isinstance(conf, dict):
+        return False
+    for key in ("env", "headers"):
+        for k, v in (conf.get(key) or {}).items():
+            v = str(v)
+            if v and "${" not in v and (_SECRET_HINT.search(k) or _SECRET_HINT.search(v)):
+                return True
+    return False
+
+
+def parse_version(text: str):
+    """'1.148.0' / '1.148.0-insider' -> (1, 148, 0); None if it is not a version."""
+    m = re.match(r"^\s*(\d+)\.(\d+)(?:\.(\d+))?", text or "")
+    return tuple(int(x or 0) for x in m.groups()) if m else None
+
+
+def vscode_package_json_paths() -> list:
+    """Where VS Code keeps its version when `code` is not on PATH (standard installs only)."""
+    home = Path.home()
+    if sys.platform == "win32":
+        bases = [Path(os.environ.get("LOCALAPPDATA", home / "AppData" / "Local")) / "Programs",
+                 Path(os.environ.get("ProgramFiles", "C:/Program Files"))]
+        return [b / n / "resources" / "app" / "package.json" for b in bases
+                for n in ("Microsoft VS Code", "Microsoft VS Code Insiders")]
+    if sys.platform == "darwin":
+        return [Path(a) / n / "Contents" / "Resources" / "app" / "package.json"
+                for a in ("/Applications", home / "Applications")
+                for n in ("Visual Studio Code.app", "Visual Studio Code - Insiders.app")]
+    return [Path(p) / "resources" / "app" / "package.json"
+            for p in ("/usr/share/code", "/usr/share/code-insiders", "/opt/visual-studio-code",
+                      "/snap/code/current/usr/share/code", home / ".local" / "share" / "code")]
 
 
 def server_url(conf: dict) -> str:

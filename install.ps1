@@ -21,7 +21,14 @@ if (-not $py) { throw "Python 3.8+ is required." }
 
 if (Test-Path (Join-Path $Dest '.git')) {
     Write-Host "Updating $Dest ..."
-    git -C $Dest pull --ff-only
+    # The public repo keeps one commit per release, so an older clone may not fast-forward:
+    # this folder is managed by the installer, so just move it to the published main.
+    git -C $Dest pull --ff-only --quiet 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        git -C $Dest fetch --depth 1 --quiet origin main
+        git -C $Dest reset --hard --quiet FETCH_HEAD
+        if ($LASTEXITCODE -ne 0) { throw "Could not update $Dest" }
+    }
 } else {
     Write-Host "Cloning $RepoUrl -> $Dest ..."
     git clone --depth 1 $RepoUrl $Dest

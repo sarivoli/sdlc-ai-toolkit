@@ -59,6 +59,7 @@ agents call them when useful; you can also pick them yourself.
 
 | Skill | What it does |
 |-------|--------------|
+| `/sdlc-connect` | Sign in to Jira + GitLab in one go (triggers both sign-in prompts), check git and Orbit |
 | `/jira-ticket-digest PROJ-123` | Understanding summary of a ticket |
 | `/impact-analysis PROJ-123` | Impact analysis across repos |
 | `/implementation-plan PROJ-123` | Reviewable plan + approval gate |
@@ -230,9 +231,18 @@ hooks or scheduled jobs. List them any time with `sdlc hooks`
 The installer also prints an **ACTION REQUIRED** list (same file). The usual items:
 
 1. **Reload VS Code** — *Command Palette → Developer: Reload Window*.
-2. **Sign in to Jira and GitLab (once).** *Command Palette → MCP: List Servers →
-   `atlassian` → Start Server* → approve in the browser. Repeat for `gitlab`.
-   Click **Trust** if VS Code asks.
+2. **Sign in to Jira and GitLab (once).** In Copilot Chat type **`/sdlc-connect`**.
+   It calls one read-only tool on `atlassian` and on `gitlab`, so VS Code asks for
+   both sign-ins right away: click **Allow**, approve in the browser, done. It then
+   checks git and Orbit and reports a short table. (By hand: *Chat: Open
+   Customizations → MCP Servers* - older VS Code: *MCP: List Servers* - → server →
+   Start, and Trust if asked.)
+   **Git** (clone / fetch / push) is a separate sign-in. When the installer runs in a
+   terminal and git cannot reach your repos it offers a guided fix right away; any
+   time later run `python3 ~/.copilot/sdlc-toolkit/scripts/sdlc.py auth`. It creates
+   an SSH key and opens the GitLab *SSH Keys* page, or (HTTPS remotes) signs you in
+   with `glab` or stores a token in your OS keychain credential helper. It asks
+   before each change and never stores a token in plain text.
 3. **Team values** — if the Jira site / GitLab group are still placeholders,
    re-run with `--set` (see above) or ask your lead to fix the team config.
 4. **Quality tools** — install the ones listed as missing.
@@ -446,7 +456,7 @@ overrides: `~/.copilot/sdlc-toolkit/toolkit.local.ini` (written by
 | gitlab | `mr_labels`, `mr_draft`, `squash_on_merge`, `remove_source_branch`, `default_reviewers` | | MR options |
 | mcp | `atlassian_url` | `https://mcp.atlassian.com/v1/mcp/authv2` | Rovo MCP endpoint |
 | mcp | `gitlab_url` | `https://gitlab.com/api/v4/mcp` | change host for self-managed |
-| mcp | `write_vscode_profile_mcp` | `no` | also write VS Code profile `mcp.json` |
+| mcp | `write_vscode_profile_mcp` | `auto` | also write VS Code profile `mcp.json`: `auto` = only VS Code < 1.142 (newer VS Code reads `~/.copilot/mcp-config.json`), `yes`, `no` |
 | git | `branch_pattern` | `{type}/{user}/{key}` | branch naming (`feature/kumar/JIVA70-1919`; spike uses the POC name) |
 | git | `branch_types` | `feature, bugfix, spike, refactor, chore` | allowed branch types |
 | git | `branch_mode` | `current` | `current` = stay on the repo's branch; `new` = create the convention branch |
@@ -509,7 +519,8 @@ token via VS Code `inputs` or your OS keychain, never in the repo.
 |---------|-----|
 | Agents don't appear in the dropdown | Reload Window. Check files exist in `~/.copilot/agents/`. Update VS Code + Copilot Chat. Open *Chat: Open Customizations* to see what is loaded |
 | Skills don't appear after `/` | Same as above for `~/.copilot/skills/`. On older VS Code versions agent skills may need enabling in settings (search "skills") |
-| Jira/GitLab tools missing or greyed out | *MCP: List Servers* → start and sign in. Org policy may block MCP (Business/Enterprise). If servers aren't listed, *MCP: Open User Configuration* and add them under `"servers"` (same URLs as in `~/.copilot/mcp-config.json`), or re-install with `--set mcp.write_vscode_profile_mcp=yes` |
+| Jira/GitLab tools missing or greyed out | Type `/sdlc-connect` in Copilot Chat and click **Allow** when asked. By hand: *Chat: Open Customizations → MCP Servers* (older VS Code: *MCP: List Servers*) → start and sign in. Org policy may block MCP (Business/Enterprise). The servers are in `~/.copilot/mcp-config.json` (VS Code 1.142+) |
+| VS Code *Customizations → Migrations* lists `atlassian` / `gitlab` | VS Code 1.142+ reads MCP servers from `~/.copilot/mcp-config.json`; the profile `mcp.json` still holds an entry with the same name, so migration stops on the conflict. Re-run the installer: it removes the copies it wrote itself. Entries you added by hand are kept - click **Ignore**, or re-run with `--retire-vscode-mcp` to remove them (backup `mcp.json.bak-*` kept). If such an entry holds a token in plain text, revoke that token |
 | Atlassian sign-in fails / "site not allowed" | Your Atlassian admin may need to allow the Rovo MCP server for your site |
 | "Too many requests" from Jira | Atlassian rate-limits MCP calls per site per hour; wait, or ask your admin about your plan's limit |
 | Commit rejected by hook | Read the message — it shows the expected format and an example. Ask the Release Scribe to rewrite it. Don't use `--no-verify` |

@@ -11,7 +11,8 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.0.0-7C3AED" alt="Version 1.0.0">
+  <img src="https://img.shields.io/badge/version-1.1.0-7C3AED" alt="Version 1.1.0">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-16A34A" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/python-3.8%2B-3776AB?logo=python&logoColor=white" alt="Python 3.8+">
   <img src="https://img.shields.io/badge/GitHub%20Copilot-agents%20%26%20skills-000000?logo=githubcopilot&logoColor=white" alt="GitHub Copilot agents and skills">
   <img src="https://img.shields.io/badge/VS%20Code-ready-007ACC" alt="VS Code">
@@ -352,3 +353,9 @@ python3 -m unittest discover -s tests
 
 Keep the `@@SDLC@@` and `@@TOOLKIT_HOME@@` placeholders in agents and skills;
 the installer replaces them. After changes, re-run `python3 install.py`.
+
+## License
+
+Released under the [MIT License](LICENSE). Copyright (c) 2026 Arivoli
+Sithananthan. Third-party content under `vendor/` keeps its own license (see
+[vendor/awesome-copilot/LICENSE](vendor/awesome-copilot/LICENSE)).

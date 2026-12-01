@@ -254,7 +254,9 @@ class InstallerTests(unittest.TestCase):
             (home / "mcp-config.json").write_text(json.dumps({"mcpServers": {"context7": {"type": "http", "url": "https://x"}}}))
             (home / "skills" / "refactor").mkdir(parents=True)
             (home / "skills" / "refactor" / "SKILL.md").write_text("---\nname: refactor\ndescription: mine\n---\n")
-            env = {"COPILOT_HOME": str(home)}
+            # isolated HOME / VS Code profile: never touch the real ~/.config/Code/User/mcp.json
+            env = {"COPILOT_HOME": str(home), "HOME": tmp, "USERPROFILE": tmp, "XDG_CONFIG_HOME": str(Path(tmp) / ".config"),
+                   "APPDATA": str(Path(tmp) / "AppData")}
             p = run(sys.executable, str(ROOT / "install.py"), "--target", "copilot", "--workspace", str(ws),
                     "--set", "jira.site=https://acme.atlassian.net", "--set", "gitlab.group=acme", env=env)
             self.assertIn("ACTION REQUIRED", p.stdout)
@@ -473,6 +475,7 @@ class OrbitMigrationTests(unittest.TestCase):
             (h / ".claude.json").write_text(json.dumps({"mcpServers": {"gitlab-orbit": cloud, "mine": custom}}))
             (h / ".codex").mkdir()
             env = {"HOME": t, "USERPROFILE": t, "COPILOT_HOME": str(h / ".copilot"), "XDG_CONFIG_HOME": str(h / ".config"),
+                   "SDLC_VSCODE_VERSION": "1.141.0",  # Local harness: profile mcp.json is still written
                    "PATH": f"{fake_orbit_bin(h)}{os.pathsep}{os.environ['PATH']}"}
             cmd = [sys.executable, str(ROOT / "install.py"), "--no-hooks", "--set", "orbit.auto_index=no",
                    "--target", "copilot,claude,cursor,codex"]
@@ -518,6 +521,82 @@ class OrbitMigrationTests(unittest.TestCase):
             # opt-in remote mode still writes the hosted endpoint
             run(*cmd, "--set", "orbit.mcp_mode=remote", env=env)
             self.assertEqual(json.loads((vs / "mcp.json").read_text())["servers"]["gitlab-orbit"], cloud)
+
+
+class VSCodeHarnessMcpTests(unittest.TestCase):
+    """VS Code 1.142+ (Copilot harness) reads ~/.copilot/mcp-config.json: the installer must not leave the same
+    server names in the profile mcp.json, or Customizations > Migrations stops on a name conflict."""
+
+    def setUp(self):
+        self.t = tempfile.TemporaryDirectory()
+        self.h = Path(self.t.name)
+        self.vs = self.h / ".config" / "Code" / "User"
+        self.vs.mkdir(parents=True)
+        self.env = {"HOME": self.t.name, "USERPROFILE": self.t.name, "COPILOT_HOME": str(self.h / ".copilot"),
+                    "XDG_CONFIG_HOME": str(self.h / ".config"), "SDLC_VSCODE_VERSION": "1.148.0"}
+        self.cmd = [sys.executable, str(ROOT / "install.py"), "--no-hooks", "--set", "orbit.enabled=no",
+                    "--target", "copilot"]
+
+    def tearDown(self):
+        self.t.cleanup()
+
+    def servers(self):
+        return json.loads((self.vs / "mcp.json").read_text())["servers"]
+
+    def test_upgrade_moves_toolkit_servers_out_of_profile(self):
+        # what an earlier toolkit version wrote (with VS Code < 1.142), plus the user's own server
+        run(*self.cmd, env=dict(self.env, SDLC_VSCODE_VERSION="1.141.0"))
+        self.assertTrue({"atlassian", "gitlab", "sdlc-ui"} <= set(self.servers()))
+        d = json.loads((self.vs / "mcp.json").read_text())
+        d["servers"]["mine"] = {"type": "stdio", "command": "foo"}
+        (self.vs / "mcp.json").write_text(json.dumps(d))
+        p = run(*self.cmd, env=self.env)
+        self.assertEqual(self.servers(), {"mine": {"type": "stdio", "command": "foo"}})
+        self.assertTrue(list(self.vs.glob("mcp.json.bak-*")))
+        cli = json.loads((self.h / ".copilot" / "mcp-config.json").read_text())["mcpServers"]
+        self.assertEqual(cli["atlassian"]["tools"], ["*"])
+        self.assertEqual(cli["sdlc-ui"]["type"], "local")
+        self.assertIn("/sdlc-connect", p.stdout)
+        run(*self.cmd, env=self.env)  # idempotent
+        self.assertEqual(set(self.servers()), {"mine"})
+
+    def test_user_entry_with_same_name_kept_and_reported(self):
+        own = {"type": "stdio", "command": "npx", "args": ["-y", "@zereight/mcp-gitlab"],
+               "env": {"GITLAB_PERSONAL_ACCESS_TOKEN": "glpat-not-a-real-token"}}
+        (self.vs / "mcp.json").write_text(json.dumps({"servers": {"gitlab": own,
+                                                                  "atlassian": {"type": "http", "url": "https://mcp.atlassian.com/v1/mcp/authv2"}}}))
+        p = run(*self.cmd, env=self.env)
+        self.assertEqual(self.servers(), {"gitlab": own})  # identical atlassian removed, user's gitlab kept
+        self.assertIn("Migrations lists `gitlab`", p.stdout)
+        self.assertIn("revoke that token", p.stdout)
+        self.assertNotIn("glpat-not-a-real-token", p.stdout)
+        run(*self.cmd, "--retire-vscode-mcp", env=self.env)
+        self.assertEqual(self.servers(), {})
+
+    def test_forced_yes_still_writes_profile(self):
+        run(*self.cmd, "--set", "mcp.write_vscode_profile_mcp=yes", env=self.env)
+        self.assertIn("atlassian", self.servers())
+
+
+class VSCodeVersionTests(unittest.TestCase):
+    def test_parse_and_compare(self):
+        sys.path.insert(0, str(ROOT))
+        import installer_targets as T
+        self.assertEqual(T.parse_version("1.148.0"), (1, 148, 0))
+        self.assertEqual(T.parse_version("1.142.0-insider"), (1, 142, 0))
+        self.assertIsNone(T.parse_version("not installed"))
+        self.assertTrue(T.same_server({"type": "http", "url": "https://a/"}, {"type": "http", "url": "https://a", "tools": ["*"]}))
+        self.assertFalse(T.same_server({"type": "http", "url": "https://a"}, {"type": "http", "url": "https://b"}))
+        self.assertTrue(T.has_literal_secret({"env": {"GITLAB_PERSONAL_ACCESS_TOKEN": "x"}}))
+        self.assertFalse(T.has_literal_secret({"env": {"GITLAB_PERSONAL_ACCESS_TOKEN": "${GITLAB_TOKEN}"}}))
+
+
+class AuthCommandTests(unittest.TestCase):
+    def test_non_interactive_refuses_with_hint(self):
+        p = run(sys.executable, str(SDLC), "auth", check=False)
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("interactive", p.stdout)
+
 
 
 if __name__ == "__main__":

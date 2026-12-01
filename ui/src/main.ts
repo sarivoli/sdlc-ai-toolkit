@@ -49,7 +49,7 @@ const toast = document.getElementById('toast')!;
 const surfaces = new Map<string, SurfaceModel<any>>();
 
 const app = new App(
-  {name: 'sdlc-ai-toolkit-ui', version: '1.0.0'},
+  {name: 'sdlc-ai-toolkit-ui', version: '1.1.0'},
   {availableDisplayModes: ['inline']},
   {autoResize: true},
 );

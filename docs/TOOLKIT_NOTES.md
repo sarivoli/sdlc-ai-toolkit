@@ -42,10 +42,13 @@ approve, force-push, or commit to protected branches; nothing outside an approve
 
 ## Fine-tuning backlog (findings from review)
 Connectivity
-1. **mcp-config.json key mismatch risk**: installer writes `mcpServers` to `~/.copilot/mcp-config.json`
-   (Copilot CLI format); VS Code reads `servers` from its profile `mcp.json`. Default
-   `write_vscode_profile_mcp = no`, so in VS Code the servers may not appear. Consider default `yes`
-   and verify.
+1. **MCP config location (resolved)**: VS Code 1.142+ runs Copilot on the Copilot harness, which reads
+   `~/.copilot/mcp-config.json` (`mcpServers`, `type` http/local, `tools`) and offers to migrate the profile
+   `mcp.json` (`servers`) into it; same name in both files = migration conflict. `write_vscode_profile_mcp = auto`
+   writes the profile file only for older VS Code (version from `code --version` or the install's package.json;
+   `SDLC_VSCODE_VERSION` overrides) and otherwise removes the toolkit's own copies from it. User-made same-name
+   entries are reported, removed only with `--retire-vscode-mcp`. The Local harness is due to be removed by
+   February 2027 (VS Code docs).
 2. **Verify endpoints**: Atlassian URL ends in `/authv2` (current public docs use `/v1/mcp`);
    GitLab MCP needs a recent GitLab version/feature flag and for self-managed a different host.
    Confirm both against current docs before rollout.

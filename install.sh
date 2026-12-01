@@ -19,7 +19,12 @@ done
 
 if [ -d "$DEST/.git" ]; then
   echo "Updating $DEST ..."
-  git -C "$DEST" pull --ff-only
+  # The public repo keeps one commit per release, so an older clone may not fast-forward:
+  # this folder is managed by the installer, so just move it to the published main.
+  if ! git -C "$DEST" pull --ff-only --quiet 2>/dev/null; then
+    git -C "$DEST" fetch --depth 1 --quiet origin main
+    git -C "$DEST" reset --hard --quiet FETCH_HEAD
+  fi
 else
   echo "Cloning $REPO_URL -> $DEST ..."
   git clone --depth 1 "$REPO_URL" "$DEST"

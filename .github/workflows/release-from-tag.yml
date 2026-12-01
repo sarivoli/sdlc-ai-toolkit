@@ -1,0 +1,37 @@
+# PUBLIC repo (sarivoli/sdlc-ai-toolkit): turns each release tag pushed by the private repo's
+# publish workflow into a GitHub release. Title = first line of the annotated tag, notes = the rest.
+name: Release from tag
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to (re)create the release for"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: github.repository == 'sarivoli/sdlc-ai-toolkit'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - name: Create or update the release
+        run: |
+          set -euo pipefail
+          ref=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG")
+          [ "$(jq -r .object.type <<<"$ref")" = "tag" ] || { echo "::error::$TAG is not an annotated tag"; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/git/tags/$(jq -r .object.sha <<<"$ref")" --jq .message > msg.txt
+          title=$(head -1 msg.txt)
+          tail -n +3 msg.txt > notes.md
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "$title" --notes-file notes.md
+          else
+            gh release create "$TAG" --verify-tag --title "$title" --notes-file notes.md --latest
+          fi
