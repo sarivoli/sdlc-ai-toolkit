@@ -15,6 +15,8 @@ a helper CLI that a developer installs into their own GitHub Copilot setup.
    If the user told you their Jira site, project keys, GitLab group or the
    folder that holds their repos, pass them:
    `python3 install.py --set jira.site=https://<site>.atlassian.net --set jira.project_keys=PROJ --set gitlab.group=<group> --workspace <folder>`
+   Code graph: ask which one the developer wants and pass `--code-graph orbit` (GitLab Orbit,
+   default) or `--code-graph codegraph`. Do not choose for them.
    Editors: `--target auto` (default: Copilot plus every editor found), `--target all`, or a
    list of `copilot,claude,cursor,antigravity,gemini,codex`. Ask which editors the user uses.
    Without a clone: `curl -fsSL https://raw.githubusercontent.com/sarivoli/sdlc-ai-toolkit/main/install.sh | bash`

@@ -20,12 +20,13 @@ Standard library only. Python 3.8+. Works on Windows, macOS and Linux.
     python sdlc.py render TEMPLATE --data F    render any template with JSON
     python sdlc.py install-hooks [--repo P ...]
     python sdlc.py hooks [--json|--markdown]   every hook the toolkit installs / that affects it, with status
+    python sdlc.py graph index|status|explore|callers|impact   chosen code graph (Orbit or CodeGraph) for THIS folder
     python sdlc.py orbit index|list|status|grep|context   GitLab Orbit code graph for THIS workspace folder
     python sdlc.py log KEY --activity A --summary "..."   record work in the personal work journal
     python sdlc.py worklog [--ticket K] [--period week]    list journal entries
     python sdlc.py report --period week|month|year         work report from the journal
-    python sdlc.py preflight [--folder F]      gate for ticket work: Orbit installed + folder indexed (exit 3 = stop)
-    python sdlc.py checklist [--offline]       post-install checklist: Orbit index, git auth, Jira auth
+    python sdlc.py preflight [--folder F]      gate for ticket work: code graph installed + folder indexed (exit 3 = stop)
+    python sdlc.py checklist [--offline]       post-install checklist: code graph index, git auth, Jira auth
     python sdlc.py auth [--folder F] [--yes]   guided git sign-in (SSH key or HTTPS credential helper) + editor sign-in steps
     python sdlc.py doctor                      check the installation
 """
@@ -677,7 +678,8 @@ def cmd_install_hooks(cp, args) -> int:
                 manual.append(f"{repo.name}: existing {name} hook kept. Chain the toolkit hook into it manually (see USER_MANUAL.md > Hooks).")
                 print(f"[sdlc] hook foreign {name} {_posix(target)}")
                 continue
-            target.write_text(body, encoding="utf-8", newline="\n")
+            with open(target, "w", encoding="utf-8", newline="\n") as fh:  # write_text(newline=) is 3.10+
+                fh.write(body)
             target.chmod(0o755)
             status = "installed" if before is None else ("unchanged" if before == body else "updated")
             print(f"[sdlc] hook {status} {name} {_posix(target)}")
@@ -1005,6 +1007,121 @@ def cmd_orbit(cp, args) -> int:
 
 
 # --------------------------------------------------------------------------
+# Choice of code graph: GitLab Orbit (default) or CodeGraph
+# --------------------------------------------------------------------------
+
+GRAPH_LABELS = {"orbit": "Orbit", "codegraph": "CodeGraph"}
+CODEGRAPH_INSTALL_CMD = "npm install -g @colbymchenry/codegraph"
+
+
+def graph_provider(cp) -> str:
+    value = cfg(cp, "code_graph", "provider", "orbit").strip().lower()
+    return value if value in GRAPH_LABELS else "orbit"
+
+
+def codegraph_command() -> list[str] | None:
+    found = shutil.which("codegraph")
+    if not found and shutil.which("npm"):
+        prefix = subprocess.run([shutil.which("npm"), "prefix", "-g"], stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, text=True).stdout.strip()
+        for cand in (Path(prefix) / "bin" / "codegraph", Path(prefix) / "codegraph.cmd"):
+            if prefix and cand.exists():
+                found = str(cand)
+                break
+    return [found] if found else None
+
+
+def codegraph_env(cp) -> dict:
+    env = dict(os.environ)
+    if not cfg_bool(cp, "codegraph", "telemetry", False):
+        env["CODEGRAPH_TELEMETRY"] = "0"
+    return env
+
+
+def cmd_graph(cp, args) -> int:
+    """The chosen code graph, whatever the provider."""
+    action = args.action
+    if graph_provider(cp) == "orbit":
+        if action not in ("index", "status"):
+            print("sdlc: with Orbit use `orbit grep` / `orbit context`", file=sys.stderr)
+            return 2
+        return cmd_orbit(cp, args)
+    base = codegraph_command()
+    if not base:
+        print(f"sdlc: CodeGraph CLI not found. Install: {CODEGRAPH_INSTALL_CMD}", file=sys.stderr)
+        return 2
+    folder = orbit_folder(cp, args)
+    extra = [a for a in args.rest if a != "--"]
+    print(f"[sdlc] CodeGraph for workspace folder {folder} ({folder / '.codegraph'})", file=sys.stderr)
+    if action == "index":
+        cmd = base + (["sync", str(folder)] if (folder / ".codegraph").is_dir()
+                      else ["init", "--local-only", "--yes", str(folder)]) + extra
+    elif action == "status":
+        cmd = base + ["status", str(folder)] + extra
+    else:
+        cmd = base + [action, "--path", str(folder)] + extra
+    return subprocess.run(cmd, cwd=str(folder), env=codegraph_env(cp)).returncode
+
+
+def _codegraph_status(base: list[str], cp, folder: Path, timeout: int = 60) -> dict | None:
+    """`codegraph status --json`; None when the CLI could not answer."""
+    try:
+        proc = subprocess.run(base + ["status", "--json", str(folder)], cwd=str(folder), env=codegraph_env(cp),
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              text=True, encoding="utf-8", errors="replace", timeout=timeout)
+        data = json.loads(proc.stdout)
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def codegraph_state(cp, folder: Path) -> dict:
+    """Is CodeGraph installed, and is this workspace folder indexed? Same shape as orbit_state."""
+    sdlc = self_command()
+    index_cmd = f'{sdlc} graph index --folder "{folder.as_posix()}"'
+    # name stays "orbit": it is the id of the code-graph item in the checklist, whatever the provider
+    st = {"name": "orbit", "provider": "codegraph", "folder": str(folder), "install_cmd": CODEGRAPH_INSTALL_CMD,
+          "index_cmd": index_cmd, "indexed": [], "missing": [], "cli": None}
+    base = codegraph_command()
+    st["cli"] = " ".join(base) if base else None
+    if not base:
+        return dict(st, state="not-installed", ok=False, summary="CodeGraph CLI is not installed.",
+                    steps=[f"Install it (needs Node.js): {CODEGRAPH_INSTALL_CMD}",
+                           f"Then index this workspace folder: {index_cmd}"])
+    if _home_or_root(folder):
+        return dict(st, state="no-folder", ok=False,
+                    summary=f"{folder} is your home directory / the filesystem root, not a workspace folder.",
+                    steps=["Open the folder that holds your repos in the editor (or cd into it)",
+                           f'Then run: {sdlc} graph index --folder "<folder with your repos>"'])
+    not_indexed = dict(st, state="not-indexed", ok=False,
+                       summary=f"CodeGraph is installed but {folder} is not indexed yet.",
+                       steps=[f"Index it (one time, then incremental): {index_cmd}"])
+    if not (folder / ".codegraph").is_dir():
+        return not_indexed
+    data = _codegraph_status(base, cp, folder)
+    if data is None:
+        return dict(st, state="unknown", ok=False, summary="Could not read the CodeGraph index (the CLI failed or timed out).",
+                    steps=[f"Re-index this workspace folder: {index_cmd}"])
+    if not data.get("initialized"):
+        return not_indexed
+    state = (data.get("index") or {}).get("state")
+    if data.get("rebuildInProgress") or state == "indexing":
+        return dict(st, state="indexing", ok=False, summary=f"CodeGraph is still indexing {folder}.",
+                    steps=[f"Wait until it finishes (check: {sdlc} graph status)"])
+    if state in ("partial", "failed"):
+        return dict(st, state="partial", ok=False, summary=f"The CodeGraph index of {folder} is {state}.",
+                    steps=[f"Index the workspace folder again: {index_cmd}"])
+    return dict(st, state="indexed", ok=True,
+                summary=f"{data.get('fileCount', 0)} file(s) indexed in {folder / '.codegraph'}.")
+
+
+def graph_state(cp, folder: Path) -> dict:
+    if graph_provider(cp) == "codegraph":
+        return codegraph_state(cp, folder)
+    return dict(orbit_state(cp, folder), provider="orbit")
+
+
+# --------------------------------------------------------------------------
 # Setup checks: Orbit preflight (gate for ticket work) + post-install checklist
 # All checks are non-interactive, time out quickly and never print secrets.
 # --------------------------------------------------------------------------
@@ -1286,7 +1403,7 @@ def jira_auth_state(cp, offline: bool = False, timeout: int = 8, opener=None) ->
 
 
 CHECK_TITLES = {
-    "orbit": "Orbit code index (MANDATORY - required to save tokens)",
+    "orbit": "{graph} code index (MANDATORY - required to save tokens)",
     "git": "Git authentication",
     "jira": "Jira authentication",
 }
@@ -1294,9 +1411,10 @@ _MARK = {"done": "[x]", "indexed": "[x]", "disabled": "[x]", "no-repos": "[x]", 
 
 
 def checklist(cp, folder: Path, offline: bool = False) -> list[dict]:
-    items = [orbit_state(cp, folder), git_auth_state(cp, folder, offline), jira_auth_state(cp, offline)]
+    items = [graph_state(cp, folder), git_auth_state(cp, folder, offline), jira_auth_state(cp, offline)]
+    label = GRAPH_LABELS[graph_provider(cp)]
     for it in items:
-        it["title"] = CHECK_TITLES[it["name"]]
+        it["title"] = CHECK_TITLES[it["name"]].format(graph=label)
         if it["name"] == "orbit" and it["state"] == "no-repos":
             it["ok"] = False  # ticket work may go ahead, but the mandatory index is still to do
         it["mark"] = "[x]" if it["ok"] else _MARK.get(it["state"], "[ ]")
@@ -1322,21 +1440,25 @@ def _checks_folder(cp, args) -> Path:
 
 
 def cmd_preflight(cp, args) -> int:
-    """Gate for every ticket workflow: Orbit installed and this folder indexed."""
-    st = orbit_state(cp, _checks_folder(cp, args))
+    """Gate for every ticket workflow: code graph installed and this folder indexed."""
+    st = graph_state(cp, _checks_folder(cp, args))
+    label = GRAPH_LABELS[st["provider"]]
+    use = ("the `codegraph_explore` MCP tool or `graph explore|callers|impact`" if st["provider"] == "codegraph"
+           else "the `gitlab-orbit` MCP tools or `orbit grep|context`")
     if args.json:
         print(json.dumps(st, indent=2))
         return 0 if st["ok"] else 3
     if st["ok"]:
-        print(f"[sdlc] preflight OK - Orbit: {st['summary']}")
+        print(f"[sdlc] preflight OK - {label}: {st['summary']}")
+        print(f"  Code search: use {use}.")
         return 0
-    print("[sdlc] PREFLIGHT STOP - Orbit code index missing (needed to save tokens)")
+    print(f"[sdlc] PREFLIGHT STOP - {label} code index missing (needed to save tokens)")
     print(f"  {st['summary']}")
     for s in st.get("steps", []):
         print(f"  -> {s}")
     print("  Without the index the agent has to read many more files to analyse the ticket, which costs far more tokens.")
     print("  Ask the developer to run the command above (or let you run it), or to say explicitly "
-          "'proceed without Orbit'.")
+          f"'proceed without {label}'.")
     return 3
 
 
@@ -1698,11 +1820,15 @@ def cmd_doctor(cp, args) -> int:
     line("atlassian" in servers and "gitlab" in servers, "MCP servers 'atlassian' and 'gitlab' configured")
     jp = journal_path(cp)
     line(True, f"Work journal: {jp} ({len(read_journal(cp))} entries)")
-    ob = orbit_command()
-    line(bool(ob) or not cfg_bool(cp, "orbit", "enabled", True), "Orbit CLI (code graph for impact analysis)" + ("" if ob else " - not found: npm install -g @gitlab/orbit"))
-    if ob and cfg_bool(cp, "orbit", "enabled", True):
-        st = orbit_state(cp, _checks_folder(cp, args))
-        line(st["ok"], f"Orbit index for {st['folder']}: {st['summary']}" + ("" if st["ok"] else f" -> {st['index_cmd']}"))
+    provider = graph_provider(cp)
+    label = GRAPH_LABELS[provider]
+    ob = codegraph_command() if provider == "codegraph" else orbit_command()
+    needed = provider == "codegraph" or cfg_bool(cp, "orbit", "enabled", True)
+    install_cmd = CODEGRAPH_INSTALL_CMD if provider == "codegraph" else ORBIT_INSTALL_CMD
+    line(bool(ob) or not needed, f"{label} CLI (code graph for impact analysis)" + ("" if ob else f" - not found: {install_cmd}"))
+    if ob and needed:
+        st = graph_state(cp, _checks_folder(cp, args))
+        line(st["ok"], f"{label} index for {st['folder']}: {st['summary']}" + ("" if st["ok"] else f" -> {st['index_cmd']}"))
     hooks = git_hook_inventory(cp)
     bad = [h for h in hooks if h["status"] in ("missing", "outdated")]
     line(not bad, f"git hooks: {sum(h['status'] == 'installed' for h in hooks)} installed"
@@ -1725,6 +1851,19 @@ def cmd_doctor(cp, args) -> int:
     return 0 if ok else 1
 
 
+def _lift_options(args) -> None:
+    """argparse leaves `--folder` / `--repo` written after the action inside `rest`: take them back."""
+    rest, i = list(args.rest), 0
+    while i < len(rest) and rest[i] != "--":
+        name, eq, value = rest[i].partition("=")
+        if name in ("--folder", "--repo") and (eq or i + 1 < len(rest)):
+            setattr(args, name[2:], value if eq else rest[i + 1])
+            del rest[i:i + (1 if eq else 2)]
+        else:
+            i += 1
+    args.rest = rest
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="sdlc", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1745,6 +1884,8 @@ def main(argv=None) -> int:
     p.add_argument("--markdown", action="store_true")
     p = sub.add_parser("orbit"); p.add_argument("action", choices=["index", "list", "status", "grep", "context"])
     p.add_argument("--folder"); p.add_argument("--repo"); p.add_argument("rest", nargs=argparse.REMAINDER)
+    p = sub.add_parser("graph"); p.add_argument("action", choices=["index", "status", "explore", "callers", "impact"])
+    p.add_argument("--folder"); p.add_argument("--repo"); p.add_argument("rest", nargs=argparse.REMAINDER)
     p = sub.add_parser("log"); p.add_argument("key"); p.add_argument("--activity", required=True)
     p.add_argument("--summary", required=True); p.add_argument("--title"); p.add_argument("--status")
     p.add_argument("--repos"); p.add_argument("--branch")
@@ -1763,6 +1904,8 @@ def main(argv=None) -> int:
         if name == "checklist":
             p.add_argument("--offline", action="store_true", help="skip the network checks (git remotes, Jira API)")
     args = ap.parse_args(argv)
+    if args.cmd in ("orbit", "graph"):
+        _lift_options(args)
     cp = load_config()
     handler = globals()["cmd_" + args.cmd.replace("-", "_")]
     try:

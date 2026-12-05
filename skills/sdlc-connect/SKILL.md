@@ -1,6 +1,6 @@
 ---
 name: sdlc-connect
-description: One-step sign-in check for the SDLC toolkit - makes the editor ask for the Jira (atlassian) and GitLab (gitlab) MCP sign-ins right away by calling one harmless read-only tool on each, then checks git access and the Orbit index, and reports what is connected. Use right after installing, when Jira or GitLab tools are missing or unauthorized, or when the developer says "connect", "sign in", "log in" or "authenticate".
+description: One-step sign-in check for the SDLC toolkit - makes the editor ask for the Jira (atlassian) and GitLab (gitlab) MCP sign-ins right away by calling one harmless read-only tool on each, then checks git access and the code graph index, and reports what is connected. Use right after installing, when Jira or GitLab tools are missing or unauthorized, or when the developer says "connect", "sign in", "log in" or "authenticate".
 ---
 
 # Connect Jira, GitLab and git
@@ -23,12 +23,12 @@ read-only tool on each server, now.
 2. **GitLab** - call one read-only `gitlab` tool, e.g. `get_mcp_server_version`,
    or a search for the project/group from `@@SDLC@@ config` (`gitlab.group`).
    Same prompt, same answer: **Allow**, approve in the browser, retry once.
-3. **Git and Orbit** - run `@@SDLC@@ checklist` and read the git and
-   Orbit lines. If git is open, give the developer the command
+3. **Git and code graph** - run `@@SDLC@@ checklist` and read the git and
+   code graph lines. If git is open, give the developer the command
    `@@SDLC@@ auth` to run in a terminal (it is interactive: SSH key or
-   keychain credential helper, opens the browser). If Orbit is not
+   keychain credential helper, opens the browser). If the graph is not
    indexed, offer to run the index command it printed.
-4. **Report** one short table: Jira / GitLab / git / Orbit -> connected
+4. **Report** one short table: Jira / GitLab / git / code graph -> connected
    (as whom) or what is still to do. With panels, use `sdlc_ui_checklist`.
 
 ## If a server's tools do not show up at all

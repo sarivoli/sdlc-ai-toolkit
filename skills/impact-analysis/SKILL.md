@@ -10,22 +10,28 @@ Load `sdlc-conventions` and `zope-python-standards` first. Read
 `<workdir>/understanding.md`; if missing, run `jira-ticket-digest` first.
 
 ## Steps
-0. **Orbit code graph (per workspace folder) - mandatory.** Run
+0. **Code graph (per workspace folder) - mandatory.** Run
    `@@SDLC@@ preflight` first (rules in `sdlc-conventions`). If it stops
-   (exit 3: Orbit not installed or this folder not indexed), tell the
-   developer to install Orbit or run the index first to save tokens, with the
+   (exit 3: code graph tool not installed or this folder not indexed), tell the
+   developer to install the code graph tool or run the index first to save tokens, with the
    command it printed, and wait for their answer - do not start the trace.
-   When it passes, refresh with `@@SDLC@@ orbit index` (incremental; every
-   repo under the current workspace folder, into `<folder>/.sdlc/orbit`,
-   isolated from other workspaces/products/versions). Then use it for the trace:
-   `@@SDLC@@ orbit grep --repo <repo> -- "<name>"` (matches with enclosing
-   definitions) and `@@SDLC@@ orbit context --repo <repo> -- <args>` (source,
-   callers, tests). Use it for callers, imports, tests and XML/config
-   references; cite results as "Orbit (<workspace folder>)". Fall back to
-   grep/usages only when the developer chose "proceed without Orbit" or the
-   CLI fails mid-analysis (say so in impact.md). Never mix results
-   from another workspace folder. The `gitlab-orbit` MCP (if signed in) adds
-   MR/issue context from GitLab.
+   When it passes it names the code graph in use (Orbit or CodeGraph). Refresh
+   with `@@SDLC@@ graph index` (incremental; every repo under the current
+   workspace folder, isolated from other workspaces/products/versions). Then
+   use it for the trace:
+   - **Orbit:** `@@SDLC@@ orbit grep --repo <repo> -- "<name>"` (matches with
+     enclosing definitions) and `@@SDLC@@ orbit context --repo <repo> -- <args>`
+     (source, callers, tests). The `gitlab-orbit` MCP (if signed in) adds
+     MR/issue context from GitLab.
+   - **CodeGraph:** the `codegraph_explore` MCP tool, or
+     `@@SDLC@@ graph explore -- "<names>"`, `graph callers -- <symbol>` and
+     `graph impact -- <symbol>`.
+   Use it for callers, imports and tests, and confirm XML/config references
+   with plain search when the graph does not list them; cite results as
+   "<Orbit or CodeGraph> (<workspace folder>)". Fall back to grep/usages only
+   when the developer chose to proceed without the graph or the CLI fails
+   mid-analysis (say so in impact.md). Never mix results from another
+   workspace folder.
 1. `@@SDLC@@ repos` - list every repo in the workspace with its branch and
    whether it is dirty. Warn about dirty repos before going further.
 2. If a repo is unfamiliar and large, use the `acquire-codebase-knowledge`

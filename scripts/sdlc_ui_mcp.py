@@ -184,7 +184,7 @@ TOOLS = [
     {
         "name": "sdlc_ui_checklist",
         "title": "Show setup checklist (panel)",
-        "description": "Live post-install checklist (Orbit index - mandatory, git auth, Jira auth) with Re-check. "
+        "description": "Live post-install checklist (code graph index - mandatory, git auth, Jira auth) with Re-check. "
                        "Use it when `sdlc preflight` stops.",
         "inputSchema": {"type": "object", "properties": {
             "folder": {"type": "string", "description": "Workspace folder (default: the open folder / configured root)"},
@@ -602,7 +602,8 @@ def screen_checklist(cp, a: dict, roots: Path | None = None):
     btn = [s.button("Re-check", "sdlc_ui_checklist_refresh", {"folder": str(folder)}, "default", "refresh")]
     orbit = next((i for i in items if i.get("name") == "orbit" and not i.get("ok")), None)
     if orbit:
-        btn.append(s.chat_button("Index Orbit now", f"run the Orbit index for {folder}", "primary", "play"))
+        label = S.GRAPH_LABELS[S.graph_provider(cp)]
+        btn.append(s.chat_button(f"Index {label} now", f"run the {label} index for {folder}", "primary", "play"))
     body.append(s.row(btn, justify="end"))
     s.root(s.card(s.column(body)))
     text = "Setup checklist shown: " + "; ".join(f"{i['title']}: {'done' if i['ok'] else 'to do'}" for i in items)

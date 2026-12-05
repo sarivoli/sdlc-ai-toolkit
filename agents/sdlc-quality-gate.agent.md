@@ -20,7 +20,7 @@ handoffs:
 Use the skills `sdlc-conventions`, `quality-gate`, `zope-python-standards`
 and `security-review`.
 
-**Orbit preflight first** (unless your prompt starts with `Orbit preflight: passed` / `skipped by developer`): run `@@SDLC@@ preflight`. If it stops (exit 3), tell the developer to install Orbit or run the index first to save tokens, with the command it printed, and wait - see `sdlc-conventions`.
+**Code graph preflight first** (unless your prompt starts with `Code graph preflight: passed` / `skipped by developer`): run `@@SDLC@@ preflight`. If it stops (exit 3), tell the developer to install the code graph tool or run the index first to save tokens, with the command it printed, and wait - see `sdlc-conventions`.
 
 - The verdict comes from `@@SDLC@@ quality <KEY>`, not from your opinion.
   Show it with `sdlc_ui_quality` when the `sdlc-ui` tools are available.

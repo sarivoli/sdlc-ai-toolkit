@@ -17,13 +17,17 @@ template), filter, route/state definition, or a template fragment.
 Get the units from the actual diff (`git diff <target>...HEAD`), expand each
 hunk to its enclosing function/class, and list them in the trace table.
 
-## Use Orbit first (scoped to the current workspace folder)
-`@@SDLC@@ orbit index` then, per changed unit: `orbit grep` for the name,
-dotted path and string references (also over `.zcml`/`.xml`/`.html`), and
-`orbit context` for source, callers and tests. The graph is per workspace
-folder (`<folder>/.sdlc/orbit`), so results only cover this product/version.
-Confirm gaps (dynamic lookups, XML) with plain grep and record Orbit as the
-evidence source in the report.
+## Use the code graph first (scoped to the current workspace folder)
+`@@SDLC@@ preflight` names the graph in use; `@@SDLC@@ graph index` refreshes it.
+- Orbit: per changed unit, `orbit grep` for the name, dotted path and string
+  references (also over `.zcml`/`.xml`/`.html`), and `orbit context` for source,
+  callers and tests.
+- CodeGraph: `codegraph_explore` (or `graph explore`), then `graph callers` and
+  `graph impact`. Search `.zcml`/`.xml`/`.html` string references with plain grep.
+
+The graph covers only this workspace folder (product/version). Confirm gaps
+(dynamic lookups, XML) with plain grep and record the graph as the evidence
+source in the report.
 
 ## Trace each changed unit in BOTH directions
 **Upwards (who reaches it - find endpoints and screens)**

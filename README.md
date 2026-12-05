@@ -258,6 +258,8 @@ overrides are saved by the installer to
 | `[gitlab]` | Group, default target branch |
 | `[mcp]` | MCP server endpoints |
 | `[journal]` | Work journal on/off and file location |
+| `[code_graph]` | Which code graph the agents use: `orbit` (default) or `codegraph` |
+| `[codegraph]` | CodeGraph indexing and telemetry |
 | `[orbit]` | Orbit CLI install, indexing, MCP mode (local/remote/off), telemetry |
 | `[git]` | Branch convention, commit rules, protected branches |
 | `[quality]` | Lint, format, type, security and test commands |
@@ -292,6 +294,14 @@ messages carry the ticket key and are validated by `sdlc.py check-commit` and
 the optional git hooks. Protected branches are never committed to.
 
 ## Impact analysis and Orbit
+
+You choose the code graph at install time: **GitLab Orbit** (default) or
+**[CodeGraph](https://github.com/colbymchenry/codegraph)**. Run in a terminal,
+the installer asks once; or pass `--code-graph orbit|codegraph`. Re-run with the
+other value to switch. With CodeGraph the installer registers a `codegraph` MCP
+server instead of `gitlab-orbit`, and keeps one graph per workspace folder in
+`<folder>/.codegraph` (kept out of git). The rest of this section describes the
+Orbit setup.
 
 Impact analysis uses the [GitLab Orbit CLI](https://docs.gitlab.com/orbit/cli/)
 for callers, imports, tests and references. Each workspace folder (which may

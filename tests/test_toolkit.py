@@ -682,6 +682,86 @@ class OrbitPreflightTests(unittest.TestCase):
             self.assertIn("r2", p.stdout)
 
 
+FAKE_CODEGRAPH = """#!/usr/bin/env python3
+import json, os, sys
+a = sys.argv[1:]
+if a[:2] == ["status", "--json"]:
+    print(json.dumps({"initialized": True, "fileCount": 3, "rebuildInProgress": False,
+                      "index": {"state": os.environ.get("FAKE_STATE", "complete")}}))
+else:
+    if a[0] == "init":
+        os.makedirs(os.path.join(a[-1], ".codegraph"), exist_ok=True)
+    print(json.dumps(a))
+"""
+
+
+@unittest.skipIf(os.name == "nt", "fake codegraph CLI is a POSIX script")
+class CodeGraphProviderTests(unittest.TestCase):
+    def make(self, tmp: Path):
+        b = tmp / "bin"
+        b.mkdir()
+        (b / "codegraph").write_text(FAKE_CODEGRAPH)
+        (b / "codegraph").chmod(0o755)
+        return f"{b}{os.pathsep}{os.environ['PATH']}"
+
+    def test_preflight_and_index(self):
+        with tempfile.TemporaryDirectory() as t:
+            tmp = Path(t)
+            path = self.make(tmp)
+            home = tmp / "home"
+            home.mkdir()
+            (home / "toolkit.ini").write_text((ROOT / "config" / "toolkit.ini").read_text(encoding="utf-8"))
+            (home / "toolkit.local.ini").write_text("[code_graph]\nprovider = codegraph\n")
+            ws = tmp / "ws"
+            ws.mkdir()
+            env = {"PATH": path, "SDLC_TOOLKIT_HOME": str(home)}
+
+            def sd(*a, **extra):
+                return run(sys.executable, str(SDLC), *a, env=dict(env, **extra), cwd=str(tmp), check=False)
+
+            p = sd("preflight", "--folder", str(ws))
+            self.assertEqual(p.returncode, 3, p.stdout)
+            self.assertIn("CodeGraph code index missing", p.stdout)
+            self.assertIn("graph index --folder", p.stdout)
+            p = sd("graph", "index", "--folder", str(ws))  # --folder after the action, as printed
+            self.assertEqual(json.loads(p.stdout), ["init", "--local-only", "--yes", str(ws.resolve())], p.stderr)
+            self.assertEqual(json.loads(sd("graph", "index", "--folder", str(ws)).stdout)[0], "sync")
+            p = sd("preflight", "--folder", str(ws))
+            self.assertEqual(p.returncode, 0, p.stdout)
+            self.assertIn("codegraph_explore", p.stdout)
+            p = sd("preflight", "--folder", str(ws), FAKE_STATE="partial")
+            self.assertEqual(p.returncode, 3, p.stdout)
+
+    def test_installer_switches_between_graphs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / ".copilot"
+            ws = Path(tmp) / "work"
+            ws.mkdir()
+            env = {"COPILOT_HOME": str(home), "HOME": tmp, "USERPROFILE": tmp, "PATH": self.make(Path(tmp)),
+                   "XDG_CONFIG_HOME": str(Path(tmp) / ".config"), "APPDATA": str(Path(tmp) / "AppData")}
+
+            def install(*extra):
+                run(sys.executable, str(ROOT / "install.py"), "--target", "copilot", "--workspace", str(ws),
+                    "--no-hooks", *extra, env=env)
+                return json.loads((home / "mcp-config.json").read_text())["mcpServers"]
+
+            mcp = install("--code-graph", "codegraph")
+            self.assertIn("codegraph", mcp)
+            self.assertNotIn("gitlab-orbit", mcp)
+            self.assertEqual(mcp["codegraph"]["args"], ["serve", "--mcp", "--no-telemetry"])
+            self.assertTrue((ws / ".codegraph").is_dir())
+            self.assertIn("CodeGraph code index", (home / "sdlc-toolkit" / "MANUAL_STEPS.md").read_text(encoding="utf-8"))
+            self.assertIn("codegraph", install())  # the choice is remembered on upgrade
+            cfg = json.loads(run(sys.executable, str(home / "sdlc-toolkit" / "scripts" / "sdlc.py"), "config",
+                                 env=dict(env, SDLC_TOOLKIT_HOME=str(home / "sdlc-toolkit"))).stdout)
+            self.assertEqual(cfg["code_graph"]["provider"], "codegraph")
+            fake_orbit_bin(Path(tmp) / "work")  # an orbit CLI on PATH: the test never calls npm
+            env["PATH"] = f"{ws / 'bin'}{os.pathsep}{env['PATH']}"
+            mcp = install("--code-graph", "orbit")
+            self.assertIn("gitlab-orbit", mcp)
+            self.assertNotIn("codegraph", mcp)
+
+
 class AuthCheckTests(unittest.TestCase):
     def setUp(self):
         self.cp = sdlc.load_config()

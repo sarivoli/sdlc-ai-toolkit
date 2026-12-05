@@ -1,0 +1,34 @@
+# Runs the unit tests on every pull request. Standard library only: nothing to install.
+name: Tests
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unittest:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # oldest version the README supports, and the latest release
+        include:
+          # ubuntu-latest has no Python 3.8 build any more
+          - python-version: '3.8'
+            os: ubuntu-24.04
+          - python-version: '3.x'
+            os: ubuntu-latest
+    name: Python ${{ matrix.python-version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: python -m unittest discover -s tests -v

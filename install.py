@@ -5,6 +5,7 @@
     python install.py --dry-run       show what would change
     python install.py --set jira.site=https://acme.atlassian.net --set gitlab.group=acme
     python install.py --workspace ~/work      folder that holds your repos
+    python install.py --code-graph codegraph  code graph to use: orbit (default) or codegraph
     python install.py --no-hooks      don't add git hooks to workspace repos
     python install.py --target all    also install into Claude Code, Cursor, Antigravity, Gemini CLI, Codex
     python install.py --uninstall     remove everything this installer added
@@ -19,7 +20,7 @@ editors get the same skills/agents/MCP servers in their own folders (see install
   ~/.copilot/skills/          agent skills   (toolkit skills + reused awesome-copilot skills)
   ~/.copilot/sdlc-toolkit/    config, templates, helper CLI, MANUAL_STEPS.md
   ~/.copilot/sdlc-journal/    personal work journal (kept on upgrade and uninstall)
-  ~/.copilot/mcp-config.json  'atlassian', 'gitlab', 'gitlab-orbit', 'sdlc-ui' MCP servers (merged, backup kept).
+  ~/.copilot/mcp-config.json  'atlassian', 'gitlab', 'gitlab-orbit' or 'codegraph', 'sdlc-ui' MCP servers (merged, backup kept).
                               VS Code < 1.142 also gets them in its profile mcp.json; 1.142+ (Copilot harness)
                               reads this file, so the installer keeps them out of mcp.json (no migration conflict).
   <workspace repos>/.git/hooks commit-msg + pre-push hooks (existing hooks are never overwritten)
@@ -54,6 +55,13 @@ OK, WARN, INFO = "✅", "⚠️ ", "  ·"
 # ~/.copilot/mcp-config.json and offers to *migrate* the profile mcp.json into it. Writing the
 # same server names to both files makes that migration stop with a name conflict.
 COPILOT_HARNESS_VSCODE = (1, 142)
+CODE_GRAPHS = {"orbit": "GitLab Orbit", "codegraph": "CodeGraph"}
+
+
+def write_lf(path: Path, text: str) -> None:
+    """UTF-8 with LF line ends. (`Path.write_text(newline=...)` needs Python 3.10; we support 3.8.)"""
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(text)
 
 
 class Installer:
@@ -68,6 +76,7 @@ class Installer:
                          "skills": [], "agents": [], "mcp_servers": [], "vscode_mcp_servers": [], "hooks": [],
                          "source": str(SRC)}
         self.targets = self._resolve_targets(getattr(args, "target", None) or "auto")
+        self.graph = "orbit"  # set in run() from --code-graph / [code_graph] provider
         self.done: list[str] = []
         self.manual: list[str] = []
         self.notes: list[str] = []
@@ -101,7 +110,7 @@ class Installer:
         if self.dry:
             return
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8", newline="\n")
+        write_lf(path, text)
 
     def _backup(self, path: Path):
         if path.exists() and not self.dry:
@@ -150,6 +159,53 @@ class Installer:
         self._write(self.home / "VERSION", VERSION + "\n")
         self._write(self.home / "USER_MANUAL.md", (SRC / "docs" / "USER_MANUAL.md").read_text(encoding="utf-8"))
         self.done.append(f"Config, templates and helper CLI -> {self.home}")
+
+    def graph_provider(self, cp) -> str:
+        value = cp.get("code_graph", "provider", fallback="orbit").strip().lower()
+        if value not in CODE_GRAPHS:
+            sys.exit(f"[code_graph] provider must be one of {', '.join(CODE_GRAPHS)}, got: {value}")
+        return value
+
+    @staticmethod
+    def _ask_tty(prompt: str) -> str | None:
+        """Answer typed in a terminal, also under `curl ... | bash` (stdin is the pipe). None: nobody to ask."""
+        try:
+            if not sys.stdout.isatty():
+                return None
+            if sys.stdin.isatty():
+                return input(prompt).strip()
+            if os.name == "nt":
+                return None
+            with open("/dev/tty", encoding="utf-8") as tty:
+                print(prompt, end="", flush=True)
+                return tty.readline().strip()
+        except (AttributeError, ValueError, OSError, EOFError):
+            return None
+
+    def choose_code_graph(self):
+        """--code-graph wins; else ask once in a terminal. The choice is saved like any --set override."""
+        choice = self.args.code_graph
+        if not choice:
+            local = configparser.ConfigParser(interpolation=None)
+            local.read(self.home / "toolkit.local.ini", encoding="utf-8")
+            asked = local.has_option("code_graph", "provider") \
+                or any(x.startswith("code_graph.provider=") for x in self.args.set or [])
+            if asked or self.dry:
+                return
+            default = self.graph_provider(self.effective_config())
+            number = list(CODE_GRAPHS).index(default) + 1
+            answer = self._ask_tty(
+                "\n  Which code graph should the agents use for impact analysis?\n"
+                "    1) GitLab Orbit  - code graph from GitLab (npm @gitlab/orbit)\n"
+                "    2) CodeGraph     - local code graph with a file watcher (npm @colbymchenry/codegraph)\n"
+                f"  Choose 1 or 2 [{number}]: ")
+            if answer is None:
+                return
+            choice = {"": default, "1": "orbit", "2": "codegraph"}.get(answer, answer.lower())
+            if choice not in CODE_GRAPHS:
+                print(f"  `{answer}` is not a choice; keeping {CODE_GRAPHS[default]}.")
+                choice = default
+        self.args.set = list(self.args.set or []) + [f"code_graph.provider={choice}"]
 
     def apply_overrides(self):
         local = self.home / "toolkit.local.ini"
@@ -220,14 +276,14 @@ class Installer:
                         shutil.rmtree(dst)
                     shutil.copytree(src, dst, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
                     for md in dst.rglob("*.md"):
-                        md.write_text(self.substitute(md.read_text(encoding="utf-8")), encoding="utf-8", newline="\n")
+                        write_lf(md, self.substitute(md.read_text(encoding="utf-8")))
                     (dst / MARKER).write_text(f"installed by sdlc-ai-toolkit {VERSION}\n", encoding="utf-8")
                 else:
                     text = self.substitute(src.read_text(encoding="utf-8"))
                     if text.startswith("---"):
                         end = text.find("\n---", 3)
                         text = text[: end + 4] + f"\n<!-- {MARKER} {VERSION} -->" + text[end + 4:]
-                    dst.write_text(text, encoding="utf-8", newline="\n")
+                    write_lf(dst, text)
             installed.append(name)
         return installed
 
@@ -262,10 +318,19 @@ class Installer:
         python = sys.executable or ("py" if sys.platform == "win32" else "python3")
         return {"type": "stdio", "command": python, "args": [str(self.home / "scripts" / "orbit_mcp.py")]}
 
+    def codegraph_local_server(self, cp) -> dict:
+        command = (self._codegraph_cli() or ["codegraph"])[0]
+        args = ["serve", "--mcp"]
+        if cp.get("codegraph", "telemetry", fallback="no").lower() not in ("yes", "true", "1"):
+            args.append("--no-telemetry")
+        return {"type": "stdio", "command": command, "args": args}
+
     def mcp_servers(self, cp) -> dict:
         servers = self._base_mcp(cp)
         mode = self.orbit_mode(cp)
-        if mode == "local":
+        if self.graph_provider(cp) == "codegraph":
+            servers["codegraph"] = self.codegraph_local_server(cp)
+        elif mode == "local":
             servers["gitlab-orbit"] = self.orbit_local_server()
         elif mode == "remote":
             servers["gitlab-orbit"] = {"type": "http", "url": cp.get("orbit", "mcp_url", fallback=T.ORBIT_CLOUD_URL)}
@@ -405,6 +470,9 @@ class Installer:
         block = data.get("servers") if isinstance(data.get("servers"), dict) else {}
         ours_before = set(self.old_manifest.get("vscode_mcp_servers", []))
         removed, conflicts = [], []
+        for name in ours_before - set(servers):  # ours, no longer wanted (e.g. the other code graph)
+            if name in block:
+                removed.append(name)
         for name, conf in servers.items():
             if name not in block:
                 continue
@@ -492,7 +560,7 @@ class Installer:
                 def w(dst: Path):
                     shutil.copytree(src, dst, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
                     for md in dst.rglob("*.md"):
-                        md.write_text(self.substitute(md.read_text(encoding="utf-8")), encoding="utf-8", newline="\n")
+                        write_lf(md, self.substitute(md.read_text(encoding="utf-8")))
                 return w
 
             for root_dir in skill_roots:
@@ -511,7 +579,7 @@ class Installer:
             elif adir_mode == "skills":
                 for src in own_agents:
                     sl, text = T.convert_agent(src, names, self.substitute(src.read_text(encoding="utf-8")))
-                    put_skill(sl, lambda dst, text=text: (dst.mkdir(parents=True), (dst / "SKILL.md").write_text(text, encoding="utf-8", newline="\n")))
+                    put_skill(sl, lambda dst, text=text: (dst.mkdir(parents=True), write_lf(dst / "SKILL.md", text)))
             for kind, d in (("skills", sk_dir), ("agents", adir)):
                 if d is None:
                     continue
@@ -539,6 +607,49 @@ class Installer:
         self.manifest["mcp:codex"] = mine
         if mine:
             self.done.append(f"MCP servers {', '.join(mine)} -> {path}")
+
+    def _codegraph_cli(self):
+        sys.path.insert(0, str(SRC / "scripts"))
+        try:
+            import sdlc
+            return sdlc.codegraph_command()
+        except Exception:
+            return [p for p in (shutil.which("codegraph"),) if p] or None
+        finally:
+            sys.path.pop(0)
+
+    def install_codegraph_cli(self, cp):
+        """Before the MCP configs are written, so they can point at the installed command."""
+        if self.graph_provider(cp) != "codegraph":
+            return
+        if self._codegraph_cli():
+            self.done.append(f"CodeGraph CLI already installed ({' '.join(self._codegraph_cli())})")
+            return
+        if self.dry:
+            self.done.append("(dry run) would install CodeGraph CLI: npm install -g @colbymchenry/codegraph")
+            return
+        npm = shutil.which("npm")
+        if npm and subprocess.run([npm, "install", "-g", "@colbymchenry/codegraph"], stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.PIPE, text=True).returncode == 0:
+            self.done.append("CodeGraph CLI installed (npm @colbymchenry/codegraph)")
+        else:
+            self.manual.append("Install the CodeGraph CLI (impact analysis uses its code graph), then re-run the installer:\n"
+                               "      npm install -g @colbymchenry/codegraph      (needs Node.js)")
+
+    def install_codegraph(self, cp, root: Path):
+        if cp.get("codegraph", "auto_index", fallback="yes").lower() in ("yes", "true", "1") and not self.dry \
+                and root.exists() and self._codegraph_cli():
+            print(f"  Indexing {root} with CodeGraph (large folders take a few minutes) ...", flush=True)
+            env = dict(os.environ, SDLC_TOOLKIT_HOME=str(self.home), SDLC_WORKSPACE_ROOT=str(root))
+            proc = subprocess.run([sys.executable, str(self.home / "scripts" / "sdlc.py"), "graph", "index"],
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env,
+                                  encoding="utf-8", errors="replace")
+            self.done.append(f"CodeGraph index for workspace folder {root}: "
+                             + ("done" if proc.returncode == 0 else "failed (run `sdlc graph index`)"))
+        self.manual.append(
+            "CodeGraph runs locally (no sign-in): the `codegraph` MCP server serves the graph of the folder your editor "
+            "has open (stored in <folder>/.codegraph, kept out of git). To index another folder run there: "
+            f"`{self.sdlc_command()} graph index`.")
 
     def install_orbit(self, cp, root: Path):
         if cp.get("orbit", "enabled", fallback="yes").lower() not in ("yes", "true", "1"):
@@ -640,7 +751,7 @@ class Installer:
         if not self.checks:
             self.checks = [{"name": n, "title": t, "ok": False, "mark": "[?]", "summary": "check could not run",
                             "steps": [f"Run: {self.sdlc_command()} checklist"]}
-                           for n, t in (("orbit", "Orbit code index (MANDATORY - required to save tokens)"),
+                           for n, t in (("orbit", "Code graph index (MANDATORY - required to save tokens)"),
                                         ("git", "Git authentication"), ("jira", "Jira authentication"))]
 
     def offer_auth_setup(self, root: Path) -> bool:
@@ -717,6 +828,7 @@ class Installer:
     def report_data(self) -> dict:
         """The installation report as data (install-report.json): read by the `sdlc-ui` panels."""
         return {"version": VERSION, "installed_at": self.manifest["installed_at"], "dry_run": self.dry,
+                "code_graph": self.graph,
                 "source": str(SRC), "targets": list(self.targets), "done": list(self.done),
                 "manual": list(self.manual), "notes": list(self.notes), "checklist": list(self.checks or []),
                 "hooks": list(self.hooks or [])}
@@ -733,7 +845,7 @@ class Installer:
                   f"Version {VERSION} · {self.manifest['installed_at']}", ""]
         if self.checks:
             report += ["## Post-install checklist", "",
-                       "Finish these three before your first ticket. The Orbit index is **mandatory**: ticket analysis "
+                       "Finish these three before your first ticket. The code graph index is **mandatory**: ticket analysis "
                        "stops and asks you to index first, because without it the agents read far more code (tokens).", ""]
             report += self._checklist_lines()
             report += ["", "`[x]` done · `[ ]` to do · `[~]` in progress · `[?]` not verifiable automatically. "
@@ -768,7 +880,7 @@ class Installer:
         for n in self.notes:
             print(f" {INFO} {n}")
         if self.checks:
-            print("\n  POST-INSTALL CHECKLIST - finish before your first ticket (Orbit index is MANDATORY to save tokens):")
+            print("\n  POST-INSTALL CHECKLIST - finish before your first ticket (code graph index is MANDATORY to save tokens):")
             for ln in self._checklist_lines():
                 print(("  " + ln).replace("**", ""))
             print(f"  [x] done  [ ] to do  [~] in progress  [?] not verifiable automatically. "
@@ -783,14 +895,27 @@ class Installer:
     def run(self):
         self.check_prereqs()
         self.install_core()
+        self.choose_code_graph()
         self.apply_overrides()
         cp = self.effective_config()
+        if self.dry:  # nothing was saved: preview the requested code graph anyway
+            for item in self.args.set or []:
+                if item.startswith("code_graph.provider="):
+                    if not cp.has_section("code_graph"):
+                        cp.add_section("code_graph")
+                    cp.set("code_graph", "provider", item.split("=", 1)[1])
+        self.graph = self.graph_provider(cp)
+        self.done.append(f"Code graph: {CODE_GRAPHS[self.graph]} (change with --code-graph orbit|codegraph)")
         root = self.check_config(cp)
+        self.install_codegraph_cli(cp)
         if "copilot" in self.targets:
             self.install_skills_agents()
             self.install_mcp(cp)
         self.install_other_targets(cp)
-        self.install_orbit(cp, root)
+        if self.graph == "codegraph":
+            self.install_codegraph(cp, root)
+        else:
+            self.install_orbit(cp, root)
         self.install_ui(cp)
         self.install_hooks(root)
         self.optional_tools()
@@ -860,6 +985,8 @@ def main():
     ap.add_argument("--uninstall", action="store_true")
     ap.add_argument("--set", action="append", metavar="SECTION.KEY=VALUE", help="personal config override (repeatable)")
     ap.add_argument("--workspace", help="folder containing your repos")
+    ap.add_argument("--code-graph", choices=list(CODE_GRAPHS),
+                    help="code graph the agents use (default: orbit; asked once when run in a terminal)")
     ap.add_argument("--no-hooks", action="store_true")
     ap.add_argument("--no-auth-checks", action="store_true",
                     help="post-install checklist: skip the network checks (git remotes, Jira API)")

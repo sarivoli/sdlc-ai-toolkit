@@ -654,6 +654,30 @@ the skills/agents instead.
 
 ---
 
+### Using CodeGraph instead of Orbit
+
+You can choose [CodeGraph](https://github.com/colbymchenry/codegraph) as the code
+graph. Run in a terminal, the installer asks once; it saves your answer in
+`toolkit.local.ini`. To choose or switch without the question:
+
+```bash
+python3 install.py --code-graph codegraph      # or: --code-graph orbit
+```
+
+| | Orbit | CodeGraph |
+|---|---|---|
+| CLI (needs Node.js) | `@gitlab/orbit` | `@colbymchenry/codegraph` |
+| MCP server in your editor | `gitlab-orbit` | `codegraph` |
+| Graph folder | `<folder>/.sdlc/orbit` | `<folder>/.codegraph` |
+| Refresh | `sdlc.py graph index` | `sdlc.py graph index` |
+| Search from a terminal | `sdlc.py orbit grep` / `context` | `sdlc.py graph explore` / `callers` / `impact` |
+
+The preflight gate applies to both: ticket work stops until the workspace folder
+is indexed. CodeGraph usage telemetry is off unless you set
+`[codegraph] telemetry = yes`. If you already have your own `codegraph` MCP entry
+with different settings, the installer keeps yours. Switching away from Orbit
+removes the `gitlab-orbit` entry the toolkit added; graph folders stay on disk.
+
 ## 16. Work journal and reports
 
 Every time an agent finishes an activity on a ticket (understanding, impact
